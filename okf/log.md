@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-07 (chore/repin-occtswift-4.0.1)
+
+* **Update**: OCCTSwift moves from `4.0.0` to `4.0.1` ([OCCTSwift#3577](https://github.com/SecondMouseAU/OCCTSwift/issues/3577)). The kernel downloads of earlier OCCTSwift releases carried the build machine's path and were deleted, so a lockfile on one of them no longer resolves. No source change here: 4.0.1 has the same sources as 4.0.0 and a rebuilt kernel.
+
 ## 2026-11-28 (chore/wasm-simd-guard)
 
 * **Update**: `occtkit` builds for `wasm32-unknown-wasip1` again (OCCTSwiftScripts#148, OCCTSwift#3291). It had not built since OCCTSwift 4.0.0-beta.6, which removed the WASI-only `simd` shim this repo relied on and defines no `simd_*` function. Each `import simd` in the files WASI compiles is now `#if canImport(simd)`, and `simd_length`, `simd_normalize`, `simd_dot`, `simd_min` and `simd_max` are written over the standard library's SIMD types in `Sources/occtkit/WASICompat.swift` and `Sources/DrawingComposer/SIMDCompat.swift` for a build with no `simd` module (the `simd_double4x4` shim was already there). A second break was independent of `simd`: `ManifestIO` wrote with `.atomic`, which WASI's Foundation marks unavailable (#144 added it in beta.4), so it now takes `ManifestIO.atomicWrite`, empty on WASI. Checked by running the built module under Node's `node:wasi` against a native `occtkit` on a block with a bore: `metrics`, `mesh`, `check-thickness`, `measure-distance`, `measure-deviation`, `query-topology`, `transform` and `drawing-export` agree to 1e-6 (the DXF byte for byte; `metrics`' two equal-moment principal axes differ in order, which is arbitrary), and `load-brep --emit-manifest` writes and merges a manifest. The other verbs were not compared.

@@ -33,7 +33,7 @@ func occtDep(_ name: String, from version: String) -> Package.Dependency {
 // OCCTSwift requirement, shared by the full and the WASI dependency lists. The rationale is on the
 // line in `dependencies` below.
 let occtSwiftDependency: Package.Dependency =
-    .package(url: "https://github.com/SecondMouseAU/OCCTSwift.git", from: "4.0.0")
+    .package(url: "https://github.com/SecondMouseAU/OCCTSwift.git", from: "4.0.1")
 
 let package = Package(
     name: "OCCTSwiftScripts",
@@ -130,7 +130,8 @@ let package = Package(
         // full graph until they catch up, same situation as the 2.0.0 bump (see git history on
         // this comment block). Local builds against sibling checkouts work today because path
         // dependencies bypass semver ranges entirely.
-        // from: "4.0.0", the first stable 4.x. A range with no pre-release bound never resolves a
+        // ≥4.0.1: the kernel downloads of earlier releases were deleted (OCCTSwift#3577).
+        // 4.0.0 was the first stable 4.x. A range with no pre-release bound never resolves a
         // pre-release, and the kernel assets now live on non-semver tags (kernel-8.0.2-c1), so the
         // exact pin that stood here (it existed because the v4.0.0-kernel.N tags sorted above
         // every beta, so `from: "4.0.0-beta.6"` silently resolved to the newest kernel tag) is no
