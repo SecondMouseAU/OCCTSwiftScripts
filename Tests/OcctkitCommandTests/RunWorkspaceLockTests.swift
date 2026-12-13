@@ -2,17 +2,17 @@
 // OcctkitCommandTests
 //
 // `occtkit run` has one workspace and one default output directory per user account, so two
-// overlapping runs could build, run or copy out each other's work (#154). These tests overlap real
-// `occtkit run` processes. Each test gets a throwaway home directory and a stand-in ScriptHarness
-// package with no dependencies, so neither the real runner cache nor OCCTSwift is involved.
+// overlapping runs could build, run or copy out each other's work (#154). The deprecated
+// `occtrunner` uses both too (#158). These tests overlap real `occtkit run` and `occtrunner`
+// processes. Each test gets a throwaway home directory and a stand-in ScriptHarness package with
+// no dependencies, so neither the real runner cache nor OCCTSwift is involved.
 
 import Foundation
+import RunLock
 import ScriptHarness
 import Testing
 
-@testable import occtkit
-
-@Suite("occtkit run: workspace lock (#154)", .serialized)
+@Suite("run workspace lock: occtkit run and occtrunner (#154, #158)", .serialized)
 struct RunWorkspaceLockTests {
 
     @Test("a run that starts while another is building cannot swap the script it builds")
@@ -22,18 +22,14 @@ struct RunWorkspaceLockTests {
 
         let first = try sandbox.run("first", script: sandbox.script("first"))
         try await sandbox.wait("the first run to reach the build") {
-            sandbox.read("home/.occtswift-scripts/runner-cache/workspace/Sources/Script/main.swift")
-                .contains("marker-first")
+            sandbox.workspaceScript.contains("marker-first")
         }
         // A second checkout path, so a manifest rewrite by the second run would show.
         let second = try sandbox.run(
             "second", script: sandbox.script("second"),
             environment: ["OCCTKIT_SCRIPTS_PATH": try sandbox.packageAlias("SecondCheckout")])
         try await sandbox.wait("the second run to queue or overwrite the script") {
-            second.isWaitingForLock
-                || sandbox.read(
-                    "home/.occtswift-scripts/runner-cache/workspace/Sources/Script/main.swift"
-                ).contains("marker-second")
+            second.isWaitingForLock || sandbox.workspaceScript.contains("marker-second")
         }
         #expect(
             !sandbox.read("home/.occtswift-scripts/runner-cache/workspace/Package.swift")
@@ -68,15 +64,16 @@ struct RunWorkspaceLockTests {
         #expect(sandbox.read("out-second/marker.txt") == "marker-second")
     }
 
-    @Test("the lock is held until --output has been copied")
-    func lockCoversOutputCopy() async throws {
+    @Test("the lock is held until --output has been copied", arguments: Runner.allCases)
+    func lockCoversOutputCopy(_ runner: Runner) async throws {
         let sandbox = try await RunSandbox()
         defer { sandbox.remove() }
 
         // Enough files that copying them takes far longer than a queued flock takes to wake.
         let run = try sandbox.run(
             "first",
-            script: sandbox.script("first", extraOutputs: 3000, waitingFor: "release-first"))
+            script: sandbox.script("first", extraOutputs: 3000, waitingFor: "release-first"),
+            with: runner)
         try await sandbox.wait("the script to start") { sandbox.exists("first-started") }
         // Paths first: `async let` evaluates its arguments in the child task.
         let output = sandbox.path("out-first")
@@ -127,13 +124,19 @@ struct RunWorkspaceLockTests {
         try await sandbox.wait("the orphaned script to exit") { sandbox.exists("first-finished") }
     }
 
-    @Test("a script that calls occtkit run does not wait for its own run's lock")
-    func nestedRun() async throws {
+    @Test(
+        "a script that starts a run does not wait for its own run's lock",
+        arguments: [
+            (Runner.occtkit, Runner.occtkit), (.occtrunner, .occtkit), (.occtkit, .occtrunner),
+        ])
+    func nestedRun(outer outerRunner: Runner, inner: Runner) async throws {
         let sandbox = try await RunSandbox()
         defer { sandbox.remove() }
 
         let outer = try sandbox.run(
-            "outer", script: sandbox.nestingScript(inner: try sandbox.script("inner")))
+            "outer",
+            script: sandbox.nestingScript(inner: try sandbox.script("inner"), with: inner),
+            with: outerRunner)
         try await sandbox.expectSuccess(outer)
         #expect(sandbox.read("inner-status") == "0", "\(sandbox.read("inner.log"))")
     }
@@ -144,32 +147,50 @@ struct RunWorkspaceLockTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("missing-dir/workspace.lock")
 
-        func isFree() -> Bool {
-            let other = open(url.path, O_RDWR)
-            defer { close(other) }
-            return flock(other, LOCK_EX | LOCK_NB) == 0
-        }
-
         try RunWorkspaceLock.withLock(at: url) { descriptor in
             #expect(fcntl(descriptor, F_GETFD) & FD_CLOEXEC != 0)
-            #expect(!isFree())
+            #expect(!isFree(lockAt: url.path))
         }
         // `require`: taking a leaked lock again would hang the test process instead of failing.
-        try #require(isFree())
+        try #require(isFree(lockAt: url.path))
         #expect(throws: ScriptError.self) {
             try RunWorkspaceLock.withLock(at: url) { _ in throw ScriptError.message("boom") }
         }
-        #expect(isFree())
+        #expect(isFree(lockAt: url.path))
     }
 }
 
 // MARK: - Sandbox
 
-/// Locates the build products directory, where `swift test` puts `occtkit`.
+/// The two commands that use the run workspace, named for their built products.
+enum Runner: String, CaseIterable {
+    case occtkit
+    case occtrunner = "OCCTRunner"
+
+    var executable: URL {
+        Bundle(for: BuildProductsMarker.self).bundleURL
+            .deletingLastPathComponent()
+            .appendingPathComponent(rawValue)
+    }
+
+    /// The arguments that run `script`.
+    func arguments(running script: String) -> [String] {
+        self == .occtkit ? ["run", script] : [script]
+    }
+}
+
+/// Locates the build products directory, where `swift test` puts the executables.
 private final class BuildProductsMarker {}
 
 private struct WaitTimedOut: Error {
     let what: String
+}
+
+/// Whether the lock at `path` could be taken now.
+func isFree(lockAt path: String) -> Bool {
+    let descriptor = open(path, O_RDWR)
+    defer { close(descriptor) }
+    return flock(descriptor, LOCK_EX | LOCK_NB) == 0
 }
 
 /// Queues on the run lock and counts the entries of `directory` the moment it is granted.
@@ -187,19 +208,17 @@ private func entryCount(of directory: String, onceFree lock: String) async -> In
     }
 }
 
-/// One `occtkit` process, with stdout and stderr collected in one log file.
-private final class Child {
+/// One run process, with stdout and stderr collected in one log file.
+final class Child {
     private let process = Process()
     private let input = Pipe()
     private let logURL: URL
 
-    init(arguments: [String], environment: [String: String], logURL: URL) throws {
+    init(runner: Runner, arguments: [String], environment: [String: String], logURL: URL) throws {
         self.logURL = logURL
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         let output = try FileHandle(forWritingTo: logURL)
-        process.executableURL = Bundle(for: BuildProductsMarker.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("occtkit")
+        process.executableURL = runner.executable
         process.arguments = arguments
         process.environment = environment
         process.standardInput = input
@@ -226,7 +245,7 @@ private final class Child {
 }
 
 /// A throwaway home directory, a stand-in ScriptHarness package, and the runs started in them.
-private final class RunSandbox {
+final class RunSandbox {
     private let root: URL
     private var children: [Child] = []
 
@@ -256,7 +275,33 @@ private final class RunSandbox {
             )
             """, to: "FakeScripts/Package.swift")
         try write("// Stand-in for the ScriptHarness product.\n", to: "FakeScripts/Sources/S.swift")
+        try writeWorkspaceManifest()
         try await requireIsolatedHome()
+    }
+
+    /// Points the workspace at the stand-in package. `occtrunner` keeps a manifest it finds, and
+    /// without one it would fetch the published package; `occtkit run` writes its own over this.
+    private func writeWorkspaceManifest() throws {
+        let workspace = "home/.occtswift-scripts/runner-cache/workspace"
+        try FileManager.default.createDirectory(
+            atPath: path(workspace), withIntermediateDirectories: true)
+        try write(
+            """
+            // swift-tools-version: 6.0
+            import PackageDescription
+
+            let package = Package(
+                name: "OCCTSwiftUserScript",
+                platforms: [.macOS(.v15)],
+                dependencies: [.package(path: \(literal(path("FakeScripts"))))],
+                targets: [
+                    .executableTarget(
+                        name: "Script",
+                        dependencies: [.product(name: "ScriptHarness", package: "FakeScripts")],
+                        path: "Sources/Script")
+                ]
+            )
+            """, to: "\(workspace)/Package.swift")
     }
 
     private var environment: [String: String] {
@@ -265,8 +310,9 @@ private final class RunSandbox {
         environment["CFFIXED_USER_HOME"] = path("home")
         environment["HOME"] = path("home")
         environment["OCCTKIT_SCRIPTS_PATH"] = path("FakeScripts")
-        // Shared by every run here, as the default output directory is for a real account.
-        environment["OCCTSWIFT_OUTPUT_DIR"] = path("output")
+        // Shared by every run here, as the default output directory is for a real account. It is
+        // that directory, because `occtrunner --output` copies from it whatever this says.
+        environment["OCCTSWIFT_OUTPUT_DIR"] = path("home/.occtswift-scripts/output")
         return environment
     }
 
@@ -365,11 +411,9 @@ private final class RunSandbox {
         return path("\(file ?? name).swift")
     }
 
-    /// A script that runs `occtkit run <inner>` and records how that ended.
-    func nestingScript(inner: String) throws -> String {
-        let occtkit = Bundle(for: BuildProductsMarker.self).bundleURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("occtkit")
+    /// A script that runs `inner` with `runner` and records how that ended.
+    func nestingScript(inner: String, with runner: Runner) throws -> String {
+        let arguments = runner.arguments(running: inner).map { literal($0) }
         try write(
             """
             import Foundation
@@ -377,8 +421,8 @@ private final class RunSandbox {
             let log = URL(fileURLWithPath: \(literal(path("inner.log"))))
             FileManager.default.createFile(atPath: log.path, contents: nil)
             let child = Process()
-            child.executableURL = URL(fileURLWithPath: \(literal(occtkit.path)))
-            child.arguments = ["run", \(literal(inner))]
+            child.executableURL = URL(fileURLWithPath: \(literal(runner.executable.path)))
+            child.arguments = [\(arguments.joined(separator: ", "))]
             child.standardError = try FileHandle(forWritingTo: log)
             try child.run()
             var polls = 0
@@ -398,9 +442,11 @@ private final class RunSandbox {
     // MARK: Runs
 
     func start(
-        _ name: String, arguments: [String], environment overrides: [String: String] = [:]
+        _ name: String, runner: Runner = .occtkit, arguments: [String],
+        environment overrides: [String: String] = [:]
     ) throws -> Child {
         let child = try Child(
+            runner: runner,
             arguments: arguments,
             environment: environment.merging(overrides) { _, override in override },
             logURL: root.appendingPathComponent("\(name).log"))
@@ -408,11 +454,20 @@ private final class RunSandbox {
         return child
     }
 
-    /// `occtkit run <script>`, copying the outputs to `out-<name>`.
-    func run(_ name: String, script: String, environment: [String: String] = [:]) throws -> Child {
+    /// Runs `script`, copying the outputs to `out-<name>`.
+    func run(
+        _ name: String, script: String, with runner: Runner = .occtkit,
+        environment: [String: String] = [:]
+    ) throws -> Child {
         try start(
-            name, arguments: ["run", script, "--output", path("out-\(name)")],
+            name, runner: runner,
+            arguments: runner.arguments(running: script) + ["--output", path("out-\(name)")],
             environment: environment)
+    }
+
+    /// The script the workspace would build now.
+    var workspaceScript: String {
+        read("home/.occtswift-scripts/runner-cache/workspace/Sources/Script/main.swift")
     }
 
     func wait(_ what: String, until condition: () -> Bool) async throws {

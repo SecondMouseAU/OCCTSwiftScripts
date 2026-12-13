@@ -4,8 +4,11 @@
 //   occtrunner <script.swift> [--format brep,step,graph-json,graph-sqlite] [--output <dir>]
 //
 // Manages a cached SPM workspace, copies the user's script in, builds and runs.
+//
+// The workspace is the one `occtkit run` uses, so this takes the same lock (see RunWorkspaceLock).
 
 import Foundation
+import RunLock
 
 FileHandle.standardError.write(
     Data(
@@ -160,7 +163,8 @@ func ensureWorkspace() throws {
 
 // MARK: - Script Preparation
 
-func prepareScript(_ config: RunnerConfig) throws -> URL {
+/// The caller's script, rewritten for the requested formats.
+func prepareScript(_ config: RunnerConfig) throws -> String {
     let scriptURL = URL(fileURLWithPath: config.scriptPath)
     var source = try String(contentsOf: scriptURL, encoding: .utf8)
 
@@ -188,12 +192,15 @@ func prepareScript(_ config: RunnerConfig) throws -> URL {
         )
     }
 
+    return source
+}
+
+func writeScript(_ source: String) throws {
     let destURL =
         workspaceDir
         .appendingPathComponent("Sources/Script")
         .appendingPathComponent("main.swift")
     try source.write(to: destURL, atomically: true, encoding: .utf8)
-    return destURL
 }
 
 // MARK: - Build & Run
@@ -208,10 +215,12 @@ func buildAndRun() throws {
     buildProcess.standardError = buildPipe
 
     try buildProcess.run()
+    // Drained before waiting: a build with more diagnostics than a pipe holds would otherwise
+    // never exit (#116), and this process would keep the run lock for as long (#158).
+    let errorData = buildPipe.fileHandleForReading.readDataToEndOfFile()
     buildProcess.waitUntilExit()
 
     if buildProcess.terminationStatus != 0 {
-        let errorData = buildPipe.fileHandleForReading.readDataToEndOfFile()
         let errorOutput = String(data: errorData, encoding: .utf8) ?? ""
         fputs("Build failed:\n\(errorOutput)\n", stderr)
         exit(1)
@@ -269,10 +278,16 @@ func copyOutput(_ config: RunnerConfig) throws {
 let config = parseArgs()
 
 do {
-    try ensureWorkspace()
-    _ = try prepareScript(config)
-    try buildAndRun()
-    try copyOutput(config)
+    // Read before queueing: the caller may reuse the path while this run waits.
+    let source = try prepareScript(config)
+    // The same span as `occtkit run`, through the `--output` copy. The `exit()` calls inside
+    // release the lock too: the kernel drops a flock when its process ends.
+    try RunWorkspaceLock.withLock(at: RunWorkspaceLock.url(inCacheDirectory: cacheDir)) { _ in
+        try ensureWorkspace()
+        try writeScript(source)
+        try buildAndRun()
+        try copyOutput(config)
+    }
 } catch {
     fatal("\(error.localizedDescription)")
 }

@@ -1,19 +1,36 @@
-// RunWorkspaceLock.swift: the cross-process lock `occtkit run` holds while it uses the shared
-// workspace and output directory (#154). Compiled out on WASI, which has no processes or `flock`.
+// RunWorkspaceLock.swift: the cross-process lock a run holds while it uses the shared workspace
+// and output directory, taken by `occtkit run` (#154) and the deprecated `occtrunner` (#158). It
+// is its own target, with no dependencies, so that `occtrunner` can use it without linking
+// OCCTSwift. Compiled out on WASI, which has no processes or `flock`.
 
 #if !os(WASI)
     import Darwin
     import Foundation
-    import ScriptHarness
 
     /// An exclusive `flock` on a file, which the kernel drops when the process ends.
-    enum RunWorkspaceLock {
+    package enum RunWorkspaceLock {
+        /// Why the lock file could not be opened or locked. `ScriptError` would fit, but it is in
+        /// ScriptHarness, which depends on OCCTSwift.
+        package struct Failure: LocalizedError {
+            package let errorDescription: String?
+        }
+
+        /// The lock file for the runner cache at `cacheDirectory`.
+        ///
+        /// It is beside the workspace, not inside it, so deleting the workspace keeps the lock.
+        /// OCCTMCP holds its own `occtmcp-run.lock` around `occtkit run`, so that name must not be
+        /// reused.
+        package static func url(inCacheDirectory cacheDirectory: URL) -> URL {
+            cacheDirectory.appendingPathComponent("workspace.lock")
+        }
+
         /// Runs `body` while holding the lock at `url`, first waiting for any unrelated holder.
-        static func withLock<T>(at url: URL, _ body: (_ descriptor: Int32) throws -> T) throws -> T
-        {
+        package static func withLock<T>(
+            at url: URL, _ body: (_ descriptor: Int32) throws -> T
+        ) throws -> T {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            // Close-on-exec: a script that outlives a killed occtkit must not keep the lock.
+            // Close-on-exec: a script that outlives a killed run must not keep the lock.
             let descriptor = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
             guard descriptor >= 0 else { throw failure("open", url) }
             defer { close(descriptor) }
@@ -21,7 +38,7 @@
             if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
                 guard errno == EWOULDBLOCK else { throw failure("lock", url) }
                 // The holder writes its process ID into the file. An ancestor that holds the lock
-                // is waiting for this process (a script running `occtkit run`), so go ahead.
+                // is waiting for this process (a script that starts a run), so go ahead.
                 if let text = try? String(contentsOf: url, encoding: .utf8),
                     let holder = pid_t(text), isAncestor(holder)
                 {
@@ -56,9 +73,9 @@
             return false
         }
 
-        private static func failure(_ action: String, _ url: URL) -> ScriptError {
+        private static func failure(_ action: String, _ url: URL) -> Failure {
             let reason = String(cString: strerror(errno))
-            return .message("Cannot \(action) \(url.path): \(reason)")
+            return Failure(errorDescription: "Cannot \(action) \(url.path): \(reason)")
         }
     }
 #endif

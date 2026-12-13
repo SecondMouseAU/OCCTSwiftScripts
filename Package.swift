@@ -236,8 +236,16 @@ let package = Package(
                 .swiftLanguageMode(.v6)
             ]
         ),
+        // The run workspace lock, shared by `occtkit run` and `occtrunner`. Not a product, and not
+        // in the WASI target list below: WASI has no `run`.
+        .target(
+            name: "RunLock",
+            path: "Sources/RunLock",
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .executableTarget(
             name: "OCCTRunner",
+            dependencies: ["RunLock"],
             path: "Sources/OCCTRunner",
             swiftSettings: [
                 .swiftLanguageMode(.v6)
@@ -310,6 +318,7 @@ let package = Package(
             dependencies: [
                 "ScriptHarness",
                 "DrawingComposer",
+                "RunLock",
                 .product(name: "OCCTSwift", package: "OCCTSwift"),
                 .product(name: "OCCTSwiftViewport", package: "OCCTSwiftViewport"),
                 .product(name: "OCCTSwiftTools", package: "OCCTSwiftInteraction"),
@@ -333,6 +342,9 @@ let package = Package(
             name: "OcctkitCommandTests",
             dependencies: [
                 "occtkit",
+                // Run as a process by the lock tests; listed so `swift test` builds it.
+                "OCCTRunner",
+                "RunLock",
                 "ScriptHarness",
                 .product(name: "OCCTSwift", package: "OCCTSwift"),
             ],
