@@ -67,9 +67,10 @@ extension RunWorkspaceLockTests {
 
         #expect(run.status == failure.status, "\(run.log.suffix(2000))")
         if failure == .build {
-            #expect(run.log.contains("Build failed:"))
-            // The premise: more than the 64 KiB a pipe holds.
-            #expect(run.log.utf8.count > 1 << 16)
+            // The premise: what came through the pipe, which is all that follows this heading,
+            // is more than the 64 KiB a pipe holds. The log as a whole also has stdout in it.
+            let heading = try #require(run.log.range(of: "Build failed:\n"))
+            #expect(run.log[heading.upperBound...].utf8.count > 1 << 16)
         }
         #expect(isFree(lockAt: sandbox.path("home/.occtswift-scripts/runner-cache/workspace.lock")))
     }
