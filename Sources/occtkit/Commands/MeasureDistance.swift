@@ -12,14 +12,11 @@
 //      occtkit measure-distance <a.brep> <b.brep>
 //          [--from-ref <ref>] [--to-ref <ref>] [--compute-contacts]
 //
-//      Refs supported (v1):
+//      Refs (any other ref, or an index out of range, is an error):
 //        - omitted               -> whole shape
 //        - "point:x,y,z"         -> a point in space (synthesised as a vertex)
-//      Sub-entity refs ("face[N]", "edge[N]", "vertex[N]") are deferred:
-//      the shape-vs-shape distance over the parent BREPs already returns
-//      contacts that include sub-entity provenance via the underlying
-//      DistanceSolution. Callers can use query-topology to identify which
-//      face/edge/vertex a contact lies on.
+//        - "face[N]", "edge[N]", "vertex[N]"
+//                                -> that sub-shape, under query-topology's id
 //
 //   2. JSON form:
 //      { "a": "...", "b": "...", "fromRef": "...", "toRef": "...",
@@ -39,11 +36,16 @@ enum MeasureDistanceCommand: Subcommand {
           measure-distance <request.json>     (JSON request from file)
           measure-distance                    (JSON request from stdin)
 
-        Refs (v1): "point:x,y,z" or omit for whole shape.
+        Refs (--from-ref applies to <a.brep>, --to-ref to <b.brep>; omit for the whole shape):
+          face[N], edge[N], vertex[N]   that sub-shape; N is the id query-topology emits
+          point:x,y,z                   a point in space, used instead of that BREP
+        Any other ref, a repeated ref flag, an index the shape does not have, or a key the JSON
+        request does not define is an error.
 
-        isParallel is reported only when each end is a single face on an analytic plane (true if
-        the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count). The
-        key is absent otherwise, including for a flat face stored as a B-spline.
+        isParallel is reported only when each end is a single face on an analytic plane (a face[N]
+        ref or a BREP that is one face): true if the normals are parallel or antiparallel within
+        1e-4 rad, so coplanar faces count. The key is absent otherwise, including for a flat face
+        stored as a B-spline.
         """
 
     private struct Request {
@@ -60,6 +62,8 @@ enum MeasureDistanceCommand: Subcommand {
         let fromRef: String?
         let toRef: String?
         let computeContacts: Bool?
+
+        enum CodingKeys: String, CodingKey { case a, b, fromRef, toRef, computeContacts }
     }
 
     struct Response: Encodable {
@@ -112,22 +116,41 @@ enum MeasureDistanceCommand: Subcommand {
         return faceA.isParallel(to: faceB, toleranceRadians: 1e-4)
     }
 
-    /// Resolve an optional sub-entity ref. v1: only "point:x,y,z" is supported;
-    /// any other ref form falls through to the whole-BREP load.
+    /// The shape one end is measured over: the whole BREP, a point, or a sub-shape.
+    ///
+    /// A ref that cannot be honoured throws; it never falls back to the whole BREP.
     private static func resolveShape(brepPath: String, ref: String?, label: String) throws -> Shape
     {
-        if let ref, ref.hasPrefix("point:") {
-            let coords = ref.dropFirst("point:".count)
-            let v = coords.split(separator: ",").compactMap { Double($0) }
-            guard v.count == 3 else {
-                throw ScriptError.message("\(label) ref 'point:' expects x,y,z")
-            }
-            guard let vertex = Shape.vertex(at: SIMD3(v[0], v[1], v[2])) else {
-                throw ScriptError.message("Failed to construct \(label) vertex")
-            }
-            return vertex
+        guard let ref else { return try GraphIO.loadBREP(at: brepPath) }
+        if ref.hasPrefix("point:") { return try pointVertex(ref, label: label) }
+        let topologyRef = try TopologyRef(
+            parsing: ref, option: "\(label) ref",
+            forms: "'point:x,y,z', 'face[N]', 'edge[N]', or 'vertex[N]'")
+        let shape = try GraphIO.loadBREP(at: brepPath)
+        guard let sub = topologyRef.subShape(of: shape) else {
+            let kind = topologyRef.kind
+            let count = shape.subShapeCount(ofType: kind.shapeType)
+            throw ScriptError.message(
+                "\(label) ref '\(ref)' is out of range: '\(brepPath)' has \(count) "
+                    + "\(kind.rawValue) sub-shapes, numbered from 0")
         }
-        return try GraphIO.loadBREP(at: brepPath)
+        return sub
+    }
+
+    /// The vertex a `point:x,y,z` ref names.
+    private static func pointVertex(_ ref: String, label: String) throws -> Shape {
+        // Keep empty and unreadable fields, so that none is dropped from the count.
+        let fields = ref.dropFirst("point:".count)
+            .split(separator: ",", omittingEmptySubsequences: false)
+        let v = fields.compactMap { Double($0) }.filter(\.isFinite)
+        guard fields.count == 3, v.count == 3 else {
+            throw ScriptError.message(
+                "\(label) ref '\(ref)' must be 'point:x,y,z' with three finite numbers")
+        }
+        guard let vertex = Shape.vertex(at: SIMD3(v[0], v[1], v[2])) else {
+            throw ScriptError.message("Failed to construct \(label) vertex from '\(ref)'")
+        }
+        return vertex
     }
 
     // MARK: - Request parsing
@@ -159,14 +182,10 @@ enum MeasureDistanceCommand: Subcommand {
             switch args[i] {
             case "--from-ref":
                 i += 1
-                guard i < args.count else {
-                    throw ScriptError.message("--from-ref expects a value")
-                }
-                fromRef = args[i]
+                fromRef = try refValue(args, at: i, flag: "--from-ref", earlier: fromRef)
             case "--to-ref":
                 i += 1
-                guard i < args.count else { throw ScriptError.message("--to-ref expects a value") }
-                toRef = args[i]
+                toRef = try refValue(args, at: i, flag: "--to-ref", earlier: toRef)
             case "--compute-contacts":
                 computeContacts = true
             default:
@@ -179,10 +198,34 @@ enum MeasureDistanceCommand: Subcommand {
             computeContacts: computeContacts)
     }
 
+    /// The value of a ref flag, which may be given once: a second one would drop the first.
+    private static func refValue(
+        _ args: [String], at i: Int, flag: String, earlier: String?
+    ) throws -> String {
+        let value = try GraphIO.value(args, at: i, flag: flag)
+        if let earlier {
+            throw ScriptError.message("\(flag) given twice: '\(earlier)' and '\(value)'")
+        }
+        return value
+    }
+
     private static func decodeJSON(data: Data) throws -> Request {
         let raw = try GraphIO.decodeJSON(JSONRequest.self, from: data)
+        try rejectUnknownKeys(in: data)
         return Request(
             a: raw.a, b: raw.b, fromRef: raw.fromRef, toRef: raw.toRef,
             computeContacts: raw.computeContacts ?? false)
+    }
+
+    /// `Decodable` skips a key it does not know, which would drop a misspelled `fromRef`.
+    private static func rejectUnknownKeys(in data: Data) throws {
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let unknown = (object ?? [:]).keys
+            .filter { JSONRequest.CodingKeys(stringValue: $0) == nil }
+            .sorted()
+        guard unknown.isEmpty else {
+            throw ScriptError.message(
+                "Unknown key in request: '\(unknown.joined(separator: "', '"))'")
+        }
     }
 }
