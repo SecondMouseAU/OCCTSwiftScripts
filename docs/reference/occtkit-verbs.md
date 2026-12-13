@@ -80,6 +80,13 @@ default `brep,step`) · `--output, -o <dir>` (copy the output dir after the run)
 When `graph-json` / `graph-sqlite` are requested, `try ctx.addGraphsForAllShapes(...)`
 is injected before `emit`. When `step` is absent, `ScriptContext(exportSTEP: false)` is used.
 
+**One run at a time.** Every run on an account uses the same workspace and, unless
+`OCCTSWIFT_OUTPUT_DIR` says otherwise, the same output directory. Runs therefore queue on a lock,
+`~/.occtswift-scripts/runner-cache/workspace.lock`, held from the first workspace write until the
+`--output` copy is done. A run that has to wait says so on stderr, and a long script holds up the
+runs behind it. The kernel drops the lock when `occtkit` exits, however it exits. An `occtkit run`
+started by the script itself shares its parent's lock instead of waiting for it.
+
 ```bash
 occtkit run recipes/01-mounting-bracket/main.swift --format brep,graph-sqlite --output /tmp/out
 ```

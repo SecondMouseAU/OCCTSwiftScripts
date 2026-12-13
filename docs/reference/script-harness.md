@@ -450,6 +450,19 @@ output directory on completion.
 - `graph-json`: topology graphs as `graph-N.json` (injects `ctx.addGraphsForAllShapes(sqlite: false)` before emit)
 - `graph-sqlite`: topology graphs as `graph-N.sqlite` (injects `ctx.addGraphsForAllShapes(sqlite: true)` before emit)
 
+**Concurrent runs**: one `occtkit run` (or `--serve` request) per account runs at a time; the
+others wait, printing `Waiting for another occtkit run to finish` to stderr. The lock is an
+exclusive `flock` on `~/.occtswift-scripts/runner-cache/workspace.lock`, held from the first
+workspace write until the `--output` copy is done, because runs share both the workspace and the
+default output directory. The script's own duration counts, so a long script holds up the runs
+behind it. The kernel drops the lock when `occtkit` exits, so a killed run leaves nothing stale. A
+script that outlives a killed `occtkit` does not keep the lock, and can still write into the output
+directory.
+
+A script may call `occtkit run` itself: that run uses its parent's lock rather than waiting for it
+(the parent passes `OCCTKIT_RUN_LOCK_TOKEN` to the script). Two such runs that one script starts in
+parallel are not serialised against each other.
+
 **Workspace resolution**: ScriptHarness dependency is auto-detected in order:
 1. `$OCCTKIT_SCRIPTS_PATH` environment variable (if set and contains `Package.swift`)
 2. Auto-detect from running binary's `argv[0]` (works for `swift run occtkit ...`)
