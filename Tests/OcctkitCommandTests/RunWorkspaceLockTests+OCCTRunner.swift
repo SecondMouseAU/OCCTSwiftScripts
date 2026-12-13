@@ -88,10 +88,12 @@ enum RunnerFailure: CaseIterable {
 
     var script: String { self == .build ? "" : "import Darwin\nexit(3)\n" }
 
-    /// For `.build`, a workspace manifest with enough errors to fill the pipe the build's stderr
-    /// is read through. It is the manifest and not the script that is broken, because SwiftPM
-    /// writes manifest errors to stderr under either build system, but the script's compile
-    /// errors to stdout under the native one.
+    /// The workspace manifest to plant for this failure, if any.
+    ///
+    /// For `.build` it has enough errors to fill the pipe the build's stderr is read through. It
+    /// is the manifest and not the script that is broken, because SwiftPM writes manifest errors
+    /// to stderr under either build system, but the script's compile errors to stdout under the
+    /// native one.
     var workspaceManifest: String? {
         guard self == .build else { return nil }
         let errors = (0..<500).map { "let wrong\($0): Int = \"\"" }.joined(separator: "\n")
