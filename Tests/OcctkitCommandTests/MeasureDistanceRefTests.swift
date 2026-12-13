@@ -153,6 +153,25 @@ struct MeasureDistanceRefTests {
         #expect(json["isParallel"] as? Bool == faces.parallel)
     }
 
+    // Looked up in the other side's file, either id lands elsewhere and changes the answer.
+    @Test("measure-distance looks each ref up in the BREP on its own side")
+    func refsResolveAgainstOwnBREP() throws {
+        let dir = try VerbHarness.makeTempDir("refs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let near = try VerbHarness.writeBREP(try VerbHarness.box(), named: "near", in: dir)
+        let small = try #require(
+            try VerbHarness.box(4, 4, 4).translated(by: SIMD3(30, 0, 0)))
+        let far = try VerbHarness.writeBREP(small, named: "far", in: dir)
+        let from = try faceID(of: near, facing: [1, 0, 0])
+        let to = try faceID(of: far, facing: [-1, 0, 0])
+
+        let json = try VerbHarness.runJSON(
+            MeasureDistanceCommand.self, [near, far, "--from-ref", from, "--to-ref", to])
+
+        // From x = 5 on the 10mm cube to x = 28 on the 4mm cube centred at x = 30.
+        #expect(abs(try VerbHarness.number(json, "minDistance") - 23) < 1e-3)
+    }
+
     // MARK: refs that are not honoured
 
     /// A ref and the part of the message that says why it was refused.
@@ -212,6 +231,21 @@ struct MeasureDistanceRefTests {
         let message = try #require(failure(MeasureDistanceCommand.self, [request]))
 
         #expect(message.contains("'\(ref)'"), "\(message)")
+    }
+
+    @Test(
+        "measure-distance refuses a key the JSON request does not define",
+        arguments: ["from_ref", "FromRef", "toref"])
+    func unknownJSONKey(_ key: String) throws {
+        let dir = try VerbHarness.makeTempDir("refs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cube = try VerbHarness.writeBREP(try VerbHarness.box(), named: "cube", in: dir)
+        let request = try VerbHarness.writeJSON(
+            ["a": cube, "b": cube, key: "face[0]"], named: "request.json", in: dir)
+
+        let message = failure(MeasureDistanceCommand.self, [request])
+
+        #expect(message == "Unknown key in request: '\(key)'")
     }
 
     @Test(

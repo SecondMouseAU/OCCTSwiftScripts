@@ -134,7 +134,9 @@ Minimum distance and optional contact pairs between two BREPs, one face, edge or
 
 A ref is never dropped in favour of the whole shape. An unrecognised or malformed ref, an index the shape does not have, and a ref flag given twice all fail with an error that quotes the ref.
 
-The `edge[M]` and `vertex[K]` numbers of [`graph-select`](topology-graph.md) are a different index space and do not carry over. Its face numbers match, except on a shape with a face shared between two solids.
+A JSON request with a key not listed above, such as a misspelled `fromRef`, is an error too.
+
+The `edge[M]` and `vertex[K]` numbers of [`graph-select`](topology-graph.md) are BRepGraph indices, a different index space: do not pass them as refs. The face numbers its `face-neighbors` and `face-adjacency` queries report are `face[N]` ids.
 
 **Returns**: JSON object with `minDistance` (minimum gap in model units; ≈0 for touching or overlapping), `contacts` (array of contact pairs if requested, else empty) and, for two planar faces only, `isParallel`. Each contact has `fromPoint` and `toPoint` ([x,y,z]) and `distance`.
 

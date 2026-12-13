@@ -258,7 +258,8 @@ Wraps `Shape.allDistanceSolutions(to:maxSolutions:)`.
 `graph-select`'s `edge[M]` / `vertex[K]`); `point:x,y,z` puts a point in place of that BREP. An
 unrecognised or malformed ref, an out-of-range index and a repeated ref flag are errors that quote
 the ref.
-**JSON form:** `{ "a": "...", "b": "...", "fromRef": "...", "toRef": "...", "computeContacts": true }`
+**JSON form:** `{ "a": "...", "b": "...", "fromRef": "...", "toRef": "...", "computeContacts": true }`;
+any other key is an error.
 **Output:** `{ minDistance, isParallel?, contacts[{fromPoint,toPoint,distance}] }`.
 `isParallel` is present only when each end is a single face on an analytic plane (a `face[N]` ref,
 or a BREP that is one face): `true` if the normals are parallel or antiparallel within 1e-4 rad

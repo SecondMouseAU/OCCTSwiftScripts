@@ -39,7 +39,8 @@ enum MeasureDistanceCommand: Subcommand {
         Refs (--from-ref applies to <a.brep>, --to-ref to <b.brep>; omit for the whole shape):
           face[N], edge[N], vertex[N]   that sub-shape; N is the id query-topology emits
           point:x,y,z                   a point in space, used instead of that BREP
-        Any other ref, a repeated ref flag, or an index the shape does not have is an error.
+        Any other ref, a repeated ref flag, an index the shape does not have, or a key the JSON
+        request does not define is an error.
 
         isParallel is reported only when each end is a single face on an analytic plane (a face[N]
         ref or a BREP that is one face): true if the normals are parallel or antiparallel within
@@ -61,6 +62,8 @@ enum MeasureDistanceCommand: Subcommand {
         let fromRef: String?
         let toRef: String?
         let computeContacts: Bool?
+
+        enum CodingKeys: String, CodingKey { case a, b, fromRef, toRef, computeContacts }
     }
 
     struct Response: Encodable {
@@ -208,8 +211,21 @@ enum MeasureDistanceCommand: Subcommand {
 
     private static func decodeJSON(data: Data) throws -> Request {
         let raw = try GraphIO.decodeJSON(JSONRequest.self, from: data)
+        try rejectUnknownKeys(in: data)
         return Request(
             a: raw.a, b: raw.b, fromRef: raw.fromRef, toRef: raw.toRef,
             computeContacts: raw.computeContacts ?? false)
+    }
+
+    /// `Decodable` skips a key it does not know, which would drop a misspelled `fromRef`.
+    private static func rejectUnknownKeys(in data: Data) throws {
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let unknown = (object ?? [:]).keys
+            .filter { JSONRequest.CodingKeys(stringValue: $0) == nil }
+            .sorted()
+        guard unknown.isEmpty else {
+            throw ScriptError.message(
+                "Unknown key in request: '\(unknown.joined(separator: "', '"))'")
+        }
     }
 }
