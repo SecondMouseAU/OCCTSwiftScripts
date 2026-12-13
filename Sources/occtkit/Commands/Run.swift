@@ -3,6 +3,9 @@
 // Maintains a cached SPM workspace under ~/.occtswift-scripts/runner-cache,
 // copies the user's source in, builds and runs.
 //
+// One workspace serves every run on the account, so overlapping runs queue on a lock
+// (see RunWorkspaceLock).
+//
 // Workspace ScriptHarness dependency resolution order:
 //   1. $OCCTKIT_SCRIPTS_PATH (path-based dep), explicit override
 //   2. Auto-detect package root from argv[0] (path-based dep), works when
@@ -43,19 +46,25 @@ enum RunCommand: Subcommand {
 
     static func run(args: [String]) throws -> Int32 {
         let config = try parse(args: args)
-        try ensureWorkspace()
-        try prepareScript(config)
-        do {
-            try buildAndRun()
-        } catch {
-            // The script may have died before reaching `emit()`; leave a marker so a host
-            // can tell this from an empty scene (#143).
-            try? ManifestIO.writeFailureMarker(
-                message: error.localizedDescription,
-                in: ScriptContext.resolveOutputDirectory())
-            throw error
+        // Read before queueing: the caller may reuse the path while this run waits.
+        let source = try prepareScript(config)
+        // Held until the outputs are copied out, not only through the build: runs also share
+        // the default output directory, which `--output` copies whole (#154).
+        try RunWorkspaceLock.withLock(at: lockFile) { _ in
+            try ensureWorkspace()
+            try writeScript(source)
+            do {
+                try buildAndRun()
+            } catch {
+                // The script may have died before reaching `emit()`; leave a marker so a host
+                // can tell this from an empty scene (#143).
+                try? ManifestIO.writeFailureMarker(
+                    message: error.localizedDescription,
+                    in: ScriptContext.resolveOutputDirectory())
+                throw error
+            }
+            try copyOutput(config)
         }
-        try copyOutput(config)
         return 0
     }
 
@@ -110,6 +119,9 @@ enum RunCommand: Subcommand {
     private static let cacheDir: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".occtswift-scripts/runner-cache")
     private static let workspaceDir: URL = cacheDir.appendingPathComponent("workspace")
+    // Beside the workspace, not inside it, so deleting the workspace keeps the lock. OCCTMCP
+    // holds its own `occtmcp-run.lock` around this command, so that name must not be reused.
+    private static let lockFile: URL = cacheDir.appendingPathComponent("workspace.lock")
 
     /// The generated workspace manifest needs two things that must agree: the
     /// dependency declaration, and the package identity the target refers to.
@@ -219,7 +231,8 @@ enum RunCommand: Subcommand {
         try packageContent.write(to: packageSwift, atomically: true, encoding: .utf8)
     }
 
-    private static func prepareScript(_ config: Config) throws {
+    /// The caller's script, rewritten for the requested formats.
+    private static func prepareScript(_ config: Config) throws -> String {
         let scriptURL = URL(fileURLWithPath: config.scriptPath)
         var source = try String(contentsOf: scriptURL, encoding: .utf8)
 
@@ -238,6 +251,10 @@ enum RunCommand: Subcommand {
                 of: "ScriptContext(exportSTEP: true", with: "ScriptContext(exportSTEP: false")
         }
 
+        return source
+    }
+
+    private static func writeScript(_ source: String) throws {
         let destURL =
             workspaceDir
             .appendingPathComponent("Sources/Script")

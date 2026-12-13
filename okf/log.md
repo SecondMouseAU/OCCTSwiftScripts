@@ -4,6 +4,14 @@
 
 * **Update**: `measure-distance` wrote a literal `isParallel: false` for every pair (OCCTSwiftScripts#151). The key is now present only when each end is a single face on an analytic plane (`Face.isParallel(to:toleranceRadians:)` at 1e-4 rad, parallel or antiparallel) and absent for anything else, matching the Swift server in SecondMouseAU/OCCTMCP#309. A client that required the key must treat it as optional.
 
+## 2026-12-13 (fix/154-run-workspace-lock)
+
+* **Update**: `occtkit run` now queues (#154). Two overlapping runs shared one workspace with nothing
+  locking it, so one could build and run the other's script and report success. It takes an exclusive
+  `flock` on `runner-cache/workspace.lock` from the first workspace write until the `--output` copy,
+  held through the script because runs also share the default output directory. Details in
+  [the architecture reference](references/occtkit-architecture.md).
+
 ## 2026-12-07 (chore/repin-occtswift-4.0.1)
 
 * **Update**: OCCTSwift moves from `4.0.0` to `4.0.1` ([OCCTSwift#3577](https://github.com/SecondMouseAU/OCCTSwift/issues/3577)). The kernel downloads of earlier OCCTSwift releases carried the build machine's path and were deleted, so a lockfile on one of them no longer resolves. No source change here: 4.0.1 has the same sources as 4.0.0 and a rebuilt kernel.
