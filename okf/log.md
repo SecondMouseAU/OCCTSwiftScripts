@@ -8,8 +8,8 @@
 
 * **Update**: the deprecated `OCCTRunner` takes the `occtkit run` workspace lock over the same span
   (#158). The lock moved to an internal target, `RunLock`, that both depend on. `OCCTRunner` now
-  drains the build's stderr before waiting on the build, so a failing build with many diagnostics
-  exits instead of hanging with the lock held. Details in
+  drains the build's stderr before waiting on the build, so a build that writes more than a pipe
+  holds there exits instead of hanging with the lock held. Details in
   [the architecture reference](references/occtkit-architecture.md).
 
 ## 2026-12-13 (fix/151-measure-distance-isparallel)

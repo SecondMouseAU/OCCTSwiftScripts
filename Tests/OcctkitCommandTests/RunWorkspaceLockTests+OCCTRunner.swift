@@ -60,7 +60,12 @@ extension RunWorkspaceLockTests {
         let sandbox = try await RunSandbox()
         defer { sandbox.remove() }
         let script = sandbox.path("failing.swift")
-        try Data(failure.source.utf8).write(to: URL(fileURLWithPath: script))
+        try Data(failure.script.utf8).write(to: URL(fileURLWithPath: script))
+        if let manifest = failure.workspaceManifest {
+            let workspace = "home/.occtswift-scripts/runner-cache/workspace"
+            try Data(manifest.utf8).write(
+                to: URL(fileURLWithPath: sandbox.path("\(workspace)/Package.swift")))
+        }
 
         let run = try sandbox.run("failing", script: script, with: .occtrunner)
         try await sandbox.wait("occtrunner to exit") { !run.isRunning }
@@ -81,12 +86,16 @@ enum RunnerFailure: CaseIterable {
     case build
     case script
 
-    var source: String {
-        switch self {
-        // Enough diagnostics to fill the pipe the build's stderr is read through many times.
-        case .build: (0..<500).map { "let wrong\($0): Int = \"\"" }.joined(separator: "\n")
-        case .script: "import Darwin\nexit(3)\n"
-        }
+    var script: String { self == .build ? "" : "import Darwin\nexit(3)\n" }
+
+    /// For `.build`, a workspace manifest with enough errors to fill the pipe the build's stderr
+    /// is read through. It is the manifest and not the script that is broken, because SwiftPM
+    /// writes manifest errors to stderr under either build system, but the script's compile
+    /// errors to stdout under the native one.
+    var workspaceManifest: String? {
+        guard self == .build else { return nil }
+        let errors = (0..<500).map { "let wrong\($0): Int = \"\"" }.joined(separator: "\n")
+        return "// swift-tools-version: 6.0\nimport PackageDescription\n\(errors)\n"
     }
 
     var status: Int32 { self == .build ? 1 : 3 }
