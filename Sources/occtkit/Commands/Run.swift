@@ -4,7 +4,7 @@
 // copies the user's source in, builds and runs.
 //
 // One workspace serves every run on the account, so overlapping runs queue on a lock
-// (see RunWorkspaceLock).
+// (see RunWorkspaceLock, which the deprecated `occtrunner` takes too).
 //
 // Workspace ScriptHarness dependency resolution order:
 //   1. $OCCTKIT_SCRIPTS_PATH (path-based dep), explicit override
@@ -24,6 +24,7 @@
 //   occtkit run <script.swift> [--format brep,step,graph-json,graph-sqlite] [--output <dir>]
 
 import Foundation
+import RunLock
 import ScriptHarness
 
 enum RunCommand: Subcommand {
@@ -119,9 +120,7 @@ enum RunCommand: Subcommand {
     private static let cacheDir: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".occtswift-scripts/runner-cache")
     private static let workspaceDir: URL = cacheDir.appendingPathComponent("workspace")
-    // Beside the workspace, not inside it, so deleting the workspace keeps the lock. OCCTMCP
-    // holds its own `occtmcp-run.lock` around this command, so that name must not be reused.
-    private static let lockFile: URL = cacheDir.appendingPathComponent("workspace.lock")
+    private static let lockFile: URL = RunWorkspaceLock.url(inCacheDirectory: cacheDir)
 
     /// The generated workspace manifest needs two things that must agree: the
     /// dependency declaration, and the package identity the target refers to.
