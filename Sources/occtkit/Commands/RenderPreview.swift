@@ -101,12 +101,6 @@ enum RenderPreviewCommand: Subcommand {
         case explicit(SIMD3<Float>)
     }
 
-    private enum TopologyRef {
-        case face(Int)
-        case edge(Int)
-        case vertex(Int)
-    }
-
     private struct JSONRequest: Decodable {
         let inputs: [String]
         let outputPath: String
@@ -197,15 +191,14 @@ enum RenderPreviewCommand: Subcommand {
 
         if !req.highlights.isEmpty, let source = inputShapes.first {
             for ref in req.highlights {
-                let (kind, idx, label) = subShapeKey(ref)
-                guard let sub = source.subShape(type: kind, index: idx) else {
+                guard let sub = ref.subShape(of: source) else {
                     FileHandle.standardError.write(
                         Data(
-                            "warn: --highlight \(label): sub-shape not found on source\n".utf8))
+                            "warn: --highlight \(ref.label): sub-shape not found on source\n".utf8))
                     continue
                 }
                 let (highlightBody, _) = OCCTSwiftTools.CADFileLoader.shapeToBodyAndMetadata(
-                    sub, id: "highlight.\(label)", color: req.highlightColor
+                    sub, id: "highlight.\(ref.label)", color: req.highlightColor
                 )
                 if let highlightBody { bodies.append(highlightBody) }
             }
@@ -429,7 +422,9 @@ enum RenderPreviewCommand: Subcommand {
                 i += 1
                 let s = try GraphIO.value(args, at: i, flag: "--highlight")
                 highlights = try s.split(separator: ",").map {
-                    try parseTopologyRef(String($0).trimmingCharacters(in: .whitespaces))
+                    try TopologyRef(
+                        parsing: String($0).trimmingCharacters(in: .whitespaces),
+                        option: "--highlight")
                 }
             case "--highlight-color":
                 i += 1
@@ -506,43 +501,6 @@ enum RenderPreviewCommand: Subcommand {
         }
     }
 
-    // MARK: - Topology ref parsing
-
-    /// Parse a `face[N]` / `edge[N]` / `vertex[N]` token into a `TopologyRef`.
-    private static func parseTopologyRef(_ token: String) throws -> TopologyRef {
-        // Split on the bracket; expect exactly `<kind>[<int>]`.
-        guard let openBracket = token.firstIndex(of: "["),
-            token.hasSuffix("]")
-        else {
-            throw ScriptError.message(
-                "--highlight token '\(token)' must look like 'face[N]', 'edge[N]', or 'vertex[N]'")
-        }
-        let kindStr = String(token[token.startIndex..<openBracket]).lowercased()
-        let idxStr = String(
-            token[token.index(after: openBracket)..<token.index(before: token.endIndex)])
-        guard let idx = Int(idxStr) else {
-            throw ScriptError.message("--highlight: index in '\(token)' must be an integer")
-        }
-        switch kindStr {
-        case "face": return .face(idx)
-        case "edge": return .edge(idx)
-        case "vertex": return .vertex(idx)
-        default:
-            throw ScriptError.message(
-                "--highlight: kind in '\(token)' must be face|edge|vertex (got '\(kindStr)')")
-        }
-    }
-
-    /// Map a `TopologyRef` to OCCTSwift's `(ShapeType, Int)` lookup pair plus a
-    /// stable label for warnings / body-id construction.
-    private static func subShapeKey(_ ref: TopologyRef) -> (ShapeType, Int, String) {
-        switch ref {
-        case .face(let i): return (.face, i, "face[\(i)]")
-        case .edge(let i): return (.edge, i, "edge[\(i)]")
-        case .vertex(let i): return (.vertex, i, "vertex[\(i)]")
-        }
-    }
-
     private static func parseFloat3(_ s: String, name: String) throws -> SIMD3<Float> {
         let v = s.split(separator: ",").compactMap { Float($0) }
         guard v.count == 3 else { throw ScriptError.message("\(name) expects x,y,z") }
@@ -574,7 +532,9 @@ enum RenderPreviewCommand: Subcommand {
             guard let s = raw.showWorkplane else { return nil }
             return WorkPlanePreset(rawValue: s)
         }()
-        let highlights: [TopologyRef] = try (raw.highlight ?? []).map(parseTopologyRef)
+        let highlights: [TopologyRef] = try (raw.highlight ?? []).map {
+            try TopologyRef(parsing: $0, option: "--highlight")
+        }
         let highlightColor = parseBackground(raw.highlightColor ?? "#ffa500")
         let axesPosition: AxesPosition = try {
             guard let s = raw.axesPosition else { return .outside }

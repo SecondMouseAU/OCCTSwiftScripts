@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-13 (fix/157-measure-distance-refs)
+
+* **Update**: `measure-distance` honoured only `point:` in `fromRef` / `toRef` and measured the whole BREP for anything else (OCCTSwiftScripts#157). It now measures `face[N]`, `edge[N]` and `vertex[N]` under the ids `query-topology` emits, and fails on any ref it cannot honour. Also now refused, each of which used to drop part of the request without a message: a `point:` ref with an unreadable or empty field (`point:1,2,3,zzz` measured from 1,2,3) and a ref flag given twice. A `nan` coordinate, which failed as `Distance computation failed`, now fails naming the ref. A caller that relied on a ref being ignored gets an error. The parser moved out of `RenderPreview.swift` into `Sources/occtkit/TopologyRef.swift` (outside the WASI exclude list), and `render-preview --highlight` uses it: same messages, and an index outside 32 bits, which the old lookup would have trapped on when converting, now warns like any other missing sub-shape (read from the code, not run).
+
 ## 2026-12-13 (fix/151-measure-distance-isparallel)
 
 * **Update**: `measure-distance` wrote a literal `isParallel: false` for every pair (OCCTSwiftScripts#151). The key is now present only when each end is a single face on an analytic plane (`Face.isParallel(to:toleranceRadians:)` at 1e-4 rad, parallel or antiparallel) and absent for anything else, matching the Swift server in SecondMouseAU/OCCTMCP#309. A client that required the key must treat it as optional.

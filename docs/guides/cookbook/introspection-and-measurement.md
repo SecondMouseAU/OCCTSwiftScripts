@@ -126,7 +126,15 @@ occtkit measure-distance shaft.brep bearing.brep --compute-contacts
 
 `minDistance: 0.05`: a 0.05 mm clearance remains. `--compute-contacts` returns up to 32
 closest-point pairs; omit it when you only need the scalar gap. The reply has no `isParallel` key
-here: it is reported only when each BREP is a single face on an analytic plane.
+here: it is reported only when each end is a single face on an analytic plane.
+
+To measure from one face, edge or vertex, find its id with `query-topology` and pass it as a ref
+(quoted, since the shell reads `[...]` as a pattern):
+
+```bash
+occtkit query-topology shaft.brep --entity face --filter '{"surfaceType":"plane"}'
+occtkit measure-distance shaft.brep bearing.brep --from-ref 'face[2]' --to-ref 'face[0]'
+```
 
 **Do not use `measure-distance` for fidelity.** When a reconstruction overlaps its source
 mesh the result is `minDistance: 0.0`: no information about surface match quality.

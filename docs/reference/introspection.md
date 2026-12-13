@@ -111,7 +111,7 @@ occtkit query-topology bracket.brep --entity face --filter '{"surfaceType":"plan
 
 ## `measure-distance`
 
-Minimum distance and optional contact pairs between two BREPs (or a BREP and a point).
+Minimum distance and optional contact pairs between two BREPs, one face, edge or vertex of each, or a point.
 
 **Input**: flag-form or JSON-form (stdin or file path).
 
@@ -121,13 +121,24 @@ Minimum distance and optional contact pairs between two BREPs (or a BREP and a p
 |------|------|:--------:|-------------|
 | `a` / positional 1 | string | yes | Path to first BREP file |
 | `b` / positional 2 | string | yes | Path to second BREP file |
-| `--from-ref` / `fromRef` | string | no | Optional ref for shape A. Format: `point:x,y,z` (synthesized vertex) or omit for whole shape. Sub-entity refs deferred |
-| `--to-ref` / `toRef` | string | no | Optional ref for shape B. Same formats as `fromRef` |
+| `--from-ref` / `fromRef` | string | no | What to measure on shape A: see [Refs](#refs). Omit for the whole shape |
+| `--to-ref` / `toRef` | string | no | What to measure on shape B. Same forms as `fromRef` |
 | `--compute-contacts` / `computeContacts` | boolean | no | Also return up to 32 contact pairs (closest point pairs). Default: false |
+
+### Refs
+
+| ref | measures |
+|-----|----------|
+| `face[N]`, `edge[N]`, `vertex[N]` | That sub-shape of the BREP on the same side. `N` is the id [`query-topology`](#query-topology) emits for the same file |
+| `point:x,y,z` | A point in space, used instead of that side's BREP (which is not read). Three finite numbers, no spaces |
+
+A ref is never dropped in favour of the whole shape. An unrecognised or malformed ref, an index the shape does not have, and a ref flag given twice all fail with an error that quotes the ref.
+
+The `edge[M]` and `vertex[K]` numbers of [`graph-select`](topology-graph.md) are a different index space and do not carry over. Its face numbers match, except on a shape with a face shared between two solids.
 
 **Returns**: JSON object with `minDistance` (minimum gap in model units; ≈0 for touching or overlapping), `contacts` (array of contact pairs if requested, else empty) and, for two planar faces only, `isParallel`. Each contact has `fromPoint` and `toPoint` ([x,y,z]) and `distance`.
 
-`isParallel` is `true` or `false` when each end is a single planar face, that is, each BREP's top-level shape is one face whose surface is an analytic plane. `true` means the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count. The key is absent (not `null`, not `false`) for anything else, where parallelism is not defined or not computed: a solid, shell or compound (including a compound that holds one face), an edge, a vertex or `point:` ref, a cylindrical or other non-planar face, or a flat face stored as another surface type (a B-spline, Bezier or offset surface, as an imported file may carry).
+`isParallel` is `true` or `false` when each end is a single planar face: a `face[N]` ref, or a BREP whose top-level shape is one face, in either case with an analytic plane as its surface. `true` means the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count. The key is absent (not `null`, not `false`) for anything else, where parallelism is not defined or not computed: a solid, shell or compound (including a compound that holds one face), an edge, a vertex or `point:` ref, a cylindrical or other non-planar face, or a flat face stored as another surface type (a B-spline, Bezier or offset surface, as an imported file may carry).
 
 **Example**
 
@@ -147,9 +158,22 @@ occtkit measure-distance shaft.brep bearing.brep --compute-contacts
 }
 ```
 
-**Drives**: `Shape.allDistanceSolutions(to:maxSolutions:)`.
+Between two faces of one part, here two opposite faces of a 10 mm cube made with `Shape.box` (read the ids for your own part from `query-topology`):
 
-**Notes**: This is the **minimum gap** metric, not surface deviation. For bodies touching or overlapping, the result is ≈0; it does not indicate the amount of overlap. For comparing a reconstruction against a reference mesh, use `measure-deviation` instead. Sub-entity refs (`face[N]`, `edge[N]`, `vertex[N]`) are on the roadmap; for now, shape-vs-shape distance already includes contact points that can be matched to faces/edges via `query-topology`.
+```bash
+occtkit measure-distance cube.brep cube.brep --from-ref 'face[0]' --to-ref 'face[1]'
+```
+```json
+{
+  "contacts": [],
+  "isParallel": true,
+  "minDistance": 10
+}
+```
+
+**Drives**: `Shape.allDistanceSolutions(to:maxSolutions:)`, and `Shape.subShape(type:index:)` for sub-entity refs.
+
+**Notes**: This is the **minimum gap** metric, not surface deviation. For bodies touching or overlapping, the result is ≈0; it does not indicate the amount of overlap. For comparing a reconstruction against a reference mesh, use `measure-deviation` instead.
 
 ---
 

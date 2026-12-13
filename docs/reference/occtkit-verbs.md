@@ -249,20 +249,25 @@ query-topology part.brep --entity face --filter '{"surfaceType":"cylinder"}' --l
 
 ### `measure-distance`
 
-Minimum distance and contacts between two BREPs (or a BREP and a point). Wraps
-`Shape.allDistanceSolutions(to:maxSolutions:)`.
+Minimum distance and contacts between two BREPs, one face, edge or vertex of each, or a point.
+Wraps `Shape.allDistanceSolutions(to:maxSolutions:)`.
 
 **Flag form:** `measure-distance <a.brep> <b.brep> [--from-ref <ref>] [--to-ref <ref>] [--compute-contacts]`.
-Refs (v1): `point:x,y,z` or omit for the whole shape.
+**Refs** (`--from-ref` applies to `a`, `--to-ref` to `b`; omit for the whole shape): `face[N]`,
+`edge[N]`, `vertex[N]` measure that sub-shape, `N` being the id `query-topology` emits (not
+`graph-select`'s `edge[M]` / `vertex[K]`); `point:x,y,z` puts a point in place of that BREP. An
+unrecognised or malformed ref, an out-of-range index and a repeated ref flag are errors that quote
+the ref.
 **JSON form:** `{ "a": "...", "b": "...", "fromRef": "...", "toRef": "...", "computeContacts": true }`
 **Output:** `{ minDistance, isParallel?, contacts[{fromPoint,toPoint,distance}] }`.
-`isParallel` is present only when each BREP is a single face on an analytic plane: `true` if the
-normals are parallel or antiparallel within 1e-4 rad (coplanar faces count), else `false`. The key
-is absent otherwise (a body, edge, vertex, point ref, non-planar face, or a flat face stored as a
-B-spline or other surface type).
+`isParallel` is present only when each end is a single face on an analytic plane (a `face[N]` ref,
+or a BREP that is one face): `true` if the normals are parallel or antiparallel within 1e-4 rad
+(coplanar faces count), else `false`. The key is absent otherwise (a body, edge, vertex, point ref,
+non-planar face, or a flat face stored as a B-spline or other surface type).
 
 ```bash
 measure-distance a.brep b.brep --compute-contacts
+measure-distance a.brep b.brep --from-ref 'face[0]' --to-ref 'edge[3]'
 ```
 
 ### `measure-deviation`
