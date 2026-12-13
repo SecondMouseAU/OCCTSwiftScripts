@@ -46,13 +46,15 @@ enum RunCommand: Subcommand {
 
     static func run(args: [String]) throws -> Int32 {
         let config = try parse(args: args)
+        // Read before queueing: the caller may reuse the path while this run waits.
+        let source = try prepareScript(config)
         // Held until the outputs are copied out, not only through the build: runs also share
         // the default output directory, which `--output` copies whole (#154).
-        try RunWorkspaceLock.withLock(at: lockFile) { _, token in
+        try RunWorkspaceLock.withLock(at: lockFile) { _ in
             try ensureWorkspace()
-            try prepareScript(config)
+            try writeScript(source)
             do {
-                try buildAndRun(lockToken: token)
+                try buildAndRun()
             } catch {
                 // The script may have died before reaching `emit()`; leave a marker so a host
                 // can tell this from an empty scene (#143).
@@ -229,7 +231,8 @@ enum RunCommand: Subcommand {
         try packageContent.write(to: packageSwift, atomically: true, encoding: .utf8)
     }
 
-    private static func prepareScript(_ config: Config) throws {
+    /// The caller's script, rewritten for the requested formats.
+    private static func prepareScript(_ config: Config) throws -> String {
         let scriptURL = URL(fileURLWithPath: config.scriptPath)
         var source = try String(contentsOf: scriptURL, encoding: .utf8)
 
@@ -248,6 +251,10 @@ enum RunCommand: Subcommand {
                 of: "ScriptContext(exportSTEP: true", with: "ScriptContext(exportSTEP: false")
         }
 
+        return source
+    }
+
+    private static func writeScript(_ source: String) throws {
         let destURL =
             workspaceDir
             .appendingPathComponent("Sources/Script")
@@ -255,7 +262,7 @@ enum RunCommand: Subcommand {
         try source.write(to: destURL, atomically: true, encoding: .utf8)
     }
 
-    private static func buildAndRun(lockToken: String) throws {
+    private static func buildAndRun() throws {
         let buildProcess = Process()
         buildProcess.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
         buildProcess.arguments = ["build", "--package-path", workspaceDir.path]
@@ -275,9 +282,6 @@ enum RunCommand: Subcommand {
             "run", "--skip-build", "--package-path", workspaceDir.path, "Script",
         ]
         runProcess.currentDirectoryURL = workspaceDir
-        runProcess.environment = ProcessInfo.processInfo.environment.merging(
-            [RunWorkspaceLock.tokenEnvironmentKey: lockToken]
-        ) { _, token in token }
         try runProcess.run()
         runProcess.waitUntilExit()
         if runProcess.terminationStatus != 0 {

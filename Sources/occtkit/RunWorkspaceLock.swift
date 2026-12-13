@@ -2,25 +2,15 @@
 // workspace and output directory (#154). Compiled out on WASI, which has no processes or `flock`.
 
 #if !os(WASI)
+    import Darwin
     import Foundation
     import ScriptHarness
 
-    #if canImport(Darwin)
-        import Darwin
-    #elseif canImport(Glibc)
-        import Glibc
-    #endif
-
     /// An exclusive `flock` on a file, which the kernel drops when the process ends.
     enum RunWorkspaceLock {
-        /// Hands the holder's token to its script, so an `occtkit run` the script starts does not
-        /// wait for its own ancestor.
-        static let tokenEnvironmentKey = "OCCTKIT_RUN_LOCK_TOKEN"
-
         /// Runs `body` while holding the lock at `url`, first waiting for any unrelated holder.
-        static func withLock<T>(
-            at url: URL, _ body: (_ descriptor: Int32, _ token: String) throws -> T
-        ) throws -> T {
+        static func withLock<T>(at url: URL, _ body: (_ descriptor: Int32) throws -> T) throws -> T
+        {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Close-on-exec: a script that outlives a killed occtkit must not keep the lock.
@@ -30,12 +20,12 @@
 
             if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
                 guard errno == EWOULDBLOCK else { throw failure("lock", url) }
-                // The holder writes its token into the file. A matching one means the holder is
-                // waiting for this process, so waiting for the holder would deadlock.
-                if let inherited = ProcessInfo.processInfo.environment[tokenEnvironmentKey],
-                    inherited == (try? String(contentsOf: url, encoding: .utf8))
+                // The holder writes its process ID into the file. An ancestor that holds the lock
+                // is waiting for this process (a script running `occtkit run`), so go ahead.
+                if let text = try? String(contentsOf: url, encoding: .utf8),
+                    let holder = pid_t(text), isAncestor(holder)
                 {
-                    return try body(descriptor, inherited)
+                    return try body(descriptor)
                 }
                 FileHandle.standardError.write(
                     Data("Waiting for another occtkit run to finish (lock: \(url.path))\n".utf8))
@@ -44,12 +34,26 @@
                 }
             }
 
-            let token = UUID().uuidString
             // Written in place: replacing the file would leave waiters locking the old one.
             let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
             try file.truncate(atOffset: 0)
-            try file.write(contentsOf: Data(token.utf8))
-            return try body(descriptor, token)
+            try file.write(contentsOf: Data(String(getpid()).utf8))
+            return try body(descriptor)
+        }
+
+        /// Whether `pid` is this process's parent, grandparent, and so on.
+        private static func isAncestor(_ pid: pid_t) -> Bool {
+            var current = getppid()
+            while current > 1 {
+                if current == pid { return true }
+                var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, current]
+                var info = kinfo_proc()
+                var size = MemoryLayout<kinfo_proc>.stride
+                guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0
+                else { return false }
+                current = info.kp_eproc.e_ppid
+            }
+            return false
         }
 
         private static func failure(_ action: String, _ url: URL) -> ScriptError {

@@ -54,19 +54,40 @@ struct RunWorkspaceLockTests {
         let first = try sandbox.run(
             "first", script: sandbox.script("first", waitingFor: "release-first"))
         try await sandbox.wait("the first script to start") { sandbox.exists("first-started") }
-        // A token left over from an earlier holder must not let a run skip the queue.
-        let second = try sandbox.run(
-            "second", script: sandbox.script("second"),
-            environment: [RunWorkspaceLock.tokenEnvironmentKey: "stale"])
+        let second = try sandbox.run("second", script: sandbox.script("second"))
         try await sandbox.wait("the second run to queue or finish") {
             second.isWaitingForLock || !second.isRunning
         }
+        // Reusing the path while the second run is queued must not change what it runs.
+        _ = try sandbox.script("rewritten", savedAs: "second")
         try sandbox.touch("release-first")
 
         try await sandbox.expectSuccess(first)
         try await sandbox.expectSuccess(second)
         #expect(sandbox.read("out-first/marker.txt") == "marker-first")
         #expect(sandbox.read("out-second/marker.txt") == "marker-second")
+    }
+
+    @Test("the lock is held until --output has been copied")
+    func lockCoversOutputCopy() async throws {
+        let sandbox = try await RunSandbox()
+        defer { sandbox.remove() }
+
+        // Enough files that copying them takes far longer than a queued flock takes to wake.
+        let run = try sandbox.run(
+            "first",
+            script: sandbox.script("first", extraOutputs: 3000, waitingFor: "release-first"))
+        try await sandbox.wait("the script to start") { sandbox.exists("first-started") }
+        // Paths first: `async let` evaluates its arguments in the child task.
+        let output = sandbox.path("out-first")
+        let lock = sandbox.path("home/.occtswift-scripts/runner-cache/workspace.lock")
+        async let copied = entryCount(of: output, onceFree: lock)
+        try await Task.sleep(for: .milliseconds(500))
+        try sandbox.touch("release-first")
+
+        let count = await copied
+        #expect(count == 3001)
+        try await sandbox.expectSuccess(run)
     }
 
     @Test("run --serve releases the lock after each request")
@@ -129,14 +150,14 @@ struct RunWorkspaceLockTests {
             return flock(other, LOCK_EX | LOCK_NB) == 0
         }
 
-        try RunWorkspaceLock.withLock(at: url) { descriptor, _ in
+        try RunWorkspaceLock.withLock(at: url) { descriptor in
             #expect(fcntl(descriptor, F_GETFD) & FD_CLOEXEC != 0)
             #expect(!isFree())
         }
         // `require`: taking a leaked lock again would hang the test process instead of failing.
         try #require(isFree())
         #expect(throws: ScriptError.self) {
-            try RunWorkspaceLock.withLock(at: url) { _, _ in throw ScriptError.message("boom") }
+            try RunWorkspaceLock.withLock(at: url) { _ in throw ScriptError.message("boom") }
         }
         #expect(isFree())
     }
@@ -149,6 +170,21 @@ private final class BuildProductsMarker {}
 
 private struct WaitTimedOut: Error {
     let what: String
+}
+
+/// Queues on the run lock and counts the entries of `directory` the moment it is granted.
+private func entryCount(of directory: String, onceFree lock: String) async -> Int {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            let descriptor = open(lock, O_RDWR)
+            defer { close(descriptor) }
+            guard flock(descriptor, LOCK_EX) == 0 else {
+                return continuation.resume(returning: -1)
+            }
+            let names = try? FileManager.default.contentsOfDirectory(atPath: directory)
+            continuation.resume(returning: names?.count ?? 0)
+        }
+    }
 }
 
 /// One `occtkit` process, with stdout and stderr collected in one log file.
@@ -193,7 +229,6 @@ private final class Child {
 private final class RunSandbox {
     private let root: URL
     private var children: [Child] = []
-    private var gates: [String] = []
 
     /// - Parameter manifestGate: When given, the stand-in package's manifest blocks until that
     ///   file exists, which holds `swift build` after `occtkit run` has written the script.
@@ -204,11 +239,9 @@ private final class RunSandbox {
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent("home"), withIntermediateDirectories: true)
-        var wait = ""
-        if let manifestGate {
-            gates.append(manifestGate)
-            wait = waitLoop(for: manifestGate)
-        }
+        // Every wait loop ends when this goes, so a failed test leaves nothing polling.
+        try write("", to: "alive")
+        let wait = manifestGate.map(waitLoop(for:)) ?? ""
         try write(
             """
             // swift-tools-version: 6.0
@@ -234,7 +267,6 @@ private final class RunSandbox {
         environment["OCCTKIT_SCRIPTS_PATH"] = path("FakeScripts")
         // Shared by every run here, as the default output directory is for a real account.
         environment["OCCTSWIFT_OUTPUT_DIR"] = path("output")
-        environment[RunWorkspaceLock.tokenEnvironmentKey] = nil
         return environment
     }
 
@@ -263,7 +295,7 @@ private final class RunSandbox {
 
     // MARK: Files
 
-    private func path(_ name: String) -> String { root.appendingPathComponent(name).path }
+    func path(_ name: String) -> String { root.appendingPathComponent(name).path }
 
     private func write(_ text: String, to name: String) throws {
         try Data(text.utf8).write(to: root.appendingPathComponent(name))
@@ -286,11 +318,13 @@ private final class RunSandbox {
 
     // MARK: Scripts
 
-    /// Swift source that polls for a file, giving up after ten minutes so nothing runs forever.
+    /// Swift source that polls for a file until it appears or the sandbox is removed.
     private func waitLoop(for name: String) -> String {
         """
         var polls = 0
-        while access(\(literal(path(name))), F_OK) != 0 && polls < 6000 {
+        while access(\(literal(path(name))), F_OK) != 0
+            && access(\(literal(path("alive"))), F_OK) == 0 && polls < 6000
+        {
             usleep(100_000)
             polls += 1
         }
@@ -300,12 +334,15 @@ private final class RunSandbox {
     private func literal(_ text: String) -> String { "#\"\(text)\"#" }
 
     /// A script that writes `marker-<name>` into the output directory, then optionally waits.
-    func script(_ name: String, waitingFor gate: String? = nil) throws -> String {
+    func script(
+        _ name: String, savedAs file: String? = nil, extraOutputs: Int = 0,
+        waitingFor gate: String? = nil
+    ) throws -> String {
         var source = """
             import Darwin
 
             func save(_ text: String, to path: String) {
-                let file = fopen(path, "w")!
+                guard let file = fopen(path, "w") else { return }
                 fputs(text, file)
                 fclose(file)
             }
@@ -313,10 +350,10 @@ private final class RunSandbox {
             let output = String(cString: getenv("OCCTSWIFT_OUTPUT_DIR")!)
             mkdir(output, 0o755)
             save("marker-\(name)", to: output + "/marker.txt")
+            for index in 0..<\(extraOutputs) { save("", to: output + "/extra-\\(index)") }
 
             """
         if let gate {
-            gates.append(gate)
             source += """
                 save("", to: \(literal(path(name + "-started"))))
                 \(waitLoop(for: gate))
@@ -324,8 +361,8 @@ private final class RunSandbox {
 
                 """
         }
-        try write(source, to: "\(name).swift")
-        return path("\(name).swift")
+        try write(source, to: "\(file ?? name).swift")
+        return path("\(file ?? name).swift")
     }
 
     /// A script that runs `occtkit run <inner>` and records how that ended.
@@ -396,8 +433,7 @@ private final class RunSandbox {
     }
 
     func remove() {
-        // Let any surviving script exit before its directory goes.
-        for gate in gates { try? touch(gate) }
+        try? FileManager.default.removeItem(atPath: path("alive"))
         for child in children { child.kill() }
         try? FileManager.default.removeItem(at: root)
     }
