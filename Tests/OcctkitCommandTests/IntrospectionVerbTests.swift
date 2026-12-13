@@ -9,6 +9,7 @@ import Foundation
 import OCCTSwift
 import ScriptHarness
 import Testing
+import simd
 
 @testable import occtkit
 
@@ -171,5 +172,144 @@ struct IntrospectionVerbTests {
             MeasureDistanceCommand.self, [a, b, "--from-ref", "point:12,0,0"])
 
         #expect(abs(try VerbHarness.number(json, "minDistance") - 13) < 1e-3)
+    }
+
+    // MARK: measure-distance isParallel (#151)
+
+    /// The face of `shape` whose normal points along `direction`, as a shape of its own.
+    private func faceShape(of shape: Shape, facing direction: SIMD3<Double>) throws -> Shape {
+        let face = try #require(
+            shape.faces().first { face in
+                guard let normal = face.normal else { return false }
+                return simd_dot(simd_normalize(normal), direction) > 1 - 1e-9
+            }, "no face points along \(direction)")
+        return try #require(Shape.fromFace(face))
+    }
+
+    private func writeFace(
+        of shape: Shape, facing direction: SIMD3<Double>, named name: String, in dir: URL
+    ) throws -> String {
+        try VerbHarness.writeBREP(try faceShape(of: shape, facing: direction), named: name, in: dir)
+    }
+
+    /// A face of a 10mm cube against a face of a copy of that cube moved by `offset`.
+    struct FacePair: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let from: SIMD3<Double>
+        let to: SIMD3<Double>
+        let offset: SIMD3<Double>
+        let distance: Double
+        let parallel: Bool
+
+        static let all = [
+            FacePair(
+                testDescription: "opposite faces, normals antiparallel",
+                from: SIMD3(0, 0, -1), to: SIMD3(0, 0, 1), offset: .zero,
+                distance: 10, parallel: true),
+            FacePair(
+                testDescription: "same normal, 20mm apart",
+                from: SIMD3(0, 0, 1), to: SIMD3(0, 0, 1), offset: SIMD3(0, 0, 20),
+                distance: 20, parallel: true),
+            FacePair(
+                testDescription: "coplanar",
+                from: SIMD3(0, 0, 1), to: SIMD3(0, 0, 1), offset: SIMD3(30, 0, 0),
+                distance: 20, parallel: true),
+            FacePair(
+                testDescription: "perpendicular",
+                from: SIMD3(0, 0, 1), to: SIMD3(1, 0, 0), offset: .zero,
+                distance: 0, parallel: false),
+        ]
+    }
+
+    @Test("measure-distance answers isParallel for two planar box faces", arguments: FacePair.all)
+    func planarFaces(_ pair: FacePair) throws {
+        let dir = try VerbHarness.makeTempDir("parallel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cube = try VerbHarness.box()
+        let moved = try #require(cube.translated(by: pair.offset))
+        let a = try writeFace(of: cube, facing: pair.from, named: "a", in: dir)
+        let b = try writeFace(of: moved, facing: pair.to, named: "b", in: dir)
+
+        let json = try VerbHarness.runJSON(MeasureDistanceCommand.self, [a, b])
+
+        #expect(abs(try VerbHarness.number(json, "minDistance") - pair.distance) < 1e-3)
+        #expect(json["isParallel"] as? Bool == pair.parallel)
+    }
+
+    @Test(
+        "measure-distance counts planar faces within 1e-4 rad as parallel",
+        arguments: [(0.999e-4, true), (1.001e-4, false)])
+    func parallelTolerance(tilt: Double, parallel: Bool) throws {
+        let dir = try VerbHarness.makeTempDir("parallel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cube = try VerbHarness.box()
+        let tilted = try #require(
+            cube.rotated(axis: SIMD3(1, 0, 0), angle: tilt)?.translated(by: SIMD3(0, 0, 30)))
+        let a = try writeFace(of: cube, facing: SIMD3(0, 0, 1), named: "a", in: dir)
+        let b = try writeFace(
+            of: tilted, facing: SIMD3(0, -sin(tilt), cos(tilt)), named: "b", in: dir)
+
+        let json = try VerbHarness.runJSON(MeasureDistanceCommand.self, [a, b])
+
+        #expect(json["isParallel"] as? Bool == parallel)
+    }
+
+    /// Pairs for which parallelism is not defined.
+    enum UndefinedPair: String, CaseIterable, Sendable {
+        case faceAndCylinderSide, cylinderSideAndFace, twoCylinderSides
+        case twoCubes, cubeAndCylinder, faceAndCube, faceAndEdge, faceAndPoint
+        case faceAndOneFaceCompound, faceAndOneFaceShell, faceAndBSplineFlatFace
+    }
+
+    @Test(
+        "measure-distance leaves isParallel out where it is not defined",
+        arguments: UndefinedPair.allCases)
+    func parallelismUndefined(_ pair: UndefinedPair) throws {
+        let dir = try VerbHarness.makeTempDir("parallel")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cube = try VerbHarness.box()
+        let cylinder = try #require(
+            Shape.cylinder(radius: 5, height: 10)?.translated(by: SIMD3(30, 0, 0)))
+        let curved = try #require(cylinder.faces().first { $0.surfaceType == .cylinder })
+        let side = try VerbHarness.writeBREP(
+            try #require(Shape.fromFace(curved)), named: "side", in: dir)
+        let face = try writeFace(of: cube, facing: SIMD3(0, 0, 1), named: "face", in: dir)
+        let cubeBody = try VerbHarness.writeBREP(cube, named: "cube", in: dir)
+        let cylinderBody = try VerbHarness.writeBREP(cylinder, named: "cylinder", in: dir)
+        let farCube = try VerbHarness.writeBREP(
+            try #require(cube.translated(by: SIMD3(30, 0, 0))), named: "farCube", in: dir)
+        let edge = try VerbHarness.writeBREP(
+            try #require(cube.subShapes(ofType: .edge).first), named: "edge", in: dir)
+
+        // The same flat face again, wrapped in a container or refit as a B-spline.
+        let top = try faceShape(of: cube, facing: SIMD3(0, 0, 1))
+        let wrapped = try #require(Shape.compound([top]))
+        let sewn = try #require(Shape.shellFromFaces([top]))
+        let refit = try #require(top.convertedToNURBS())
+        try #require(wrapped.shapeType == .compound)
+        try #require(sewn.shapeType == .shell)
+        try #require(Face(refit)?.surfaceType == .bsplineSurface)
+        let compound = try VerbHarness.writeBREP(wrapped, named: "compound", in: dir)
+        let shell = try VerbHarness.writeBREP(sewn, named: "shell", in: dir)
+        let spline = try VerbHarness.writeBREP(refit, named: "spline", in: dir)
+
+        let args: [String]
+        switch pair {
+        case .faceAndCylinderSide: args = [face, side]
+        case .cylinderSideAndFace: args = [side, face]
+        case .twoCylinderSides: args = [side, side]
+        case .twoCubes: args = [cubeBody, farCube]
+        case .cubeAndCylinder: args = [cubeBody, cylinderBody]
+        case .faceAndCube: args = [face, farCube]
+        case .faceAndEdge: args = [face, edge]
+        case .faceAndPoint: args = [face, face, "--to-ref", "point:0,0,30"]
+        case .faceAndOneFaceCompound: args = [face, compound]
+        case .faceAndOneFaceShell: args = [face, shell]
+        case .faceAndBSplineFlatFace: args = [face, spline]
+        }
+        let json = try VerbHarness.runJSON(MeasureDistanceCommand.self, args)
+
+        #expect(json["minDistance"] is NSNumber, "the measurement still comes back")
+        #expect(!json.keys.contains("isParallel"), "\(json)")
     }
 }
