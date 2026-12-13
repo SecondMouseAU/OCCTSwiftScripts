@@ -176,17 +176,20 @@ struct IntrospectionVerbTests {
 
     // MARK: measure-distance isParallel (#151)
 
-    /// Writes the face of `shape` whose normal points along `direction` as a BREP of its own.
-    private func writeFace(
-        of shape: Shape, facing direction: SIMD3<Double>, named name: String, in dir: URL
-    ) throws -> String {
+    /// The face of `shape` whose normal points along `direction`, as a shape of its own.
+    private func faceShape(of shape: Shape, facing direction: SIMD3<Double>) throws -> Shape {
         let face = try #require(
             shape.faces().first { face in
                 guard let normal = face.normal else { return false }
                 return simd_dot(simd_normalize(normal), direction) > 1 - 1e-9
             }, "no face points along \(direction)")
-        return try VerbHarness.writeBREP(
-            try #require(Shape.fromFace(face)), named: name, in: dir)
+        return try #require(Shape.fromFace(face))
+    }
+
+    private func writeFace(
+        of shape: Shape, facing direction: SIMD3<Double>, named name: String, in dir: URL
+    ) throws -> String {
+        try VerbHarness.writeBREP(try faceShape(of: shape, facing: direction), named: name, in: dir)
     }
 
     /// A face of a 10mm cube against a face of a copy of that cube moved by `offset`.
@@ -255,6 +258,7 @@ struct IntrospectionVerbTests {
     enum UndefinedPair: String, CaseIterable, Sendable {
         case faceAndCylinderSide, cylinderSideAndFace, twoCylinderSides
         case twoCubes, cubeAndCylinder, faceAndCube, faceAndEdge, faceAndPoint
+        case faceAndOneFaceCompound, faceAndOneFaceShell, faceAndBSplineFlatFace
     }
 
     @Test(
@@ -277,6 +281,18 @@ struct IntrospectionVerbTests {
         let edge = try VerbHarness.writeBREP(
             try #require(cube.subShapes(ofType: .edge).first), named: "edge", in: dir)
 
+        // The same flat face again, wrapped in a container or refit as a B-spline.
+        let top = try faceShape(of: cube, facing: SIMD3(0, 0, 1))
+        let wrapped = try #require(Shape.compound([top]))
+        let sewn = try #require(Shape.shellFromFaces([top]))
+        let refit = try #require(top.convertedToNURBS())
+        try #require(wrapped.shapeType == .compound)
+        try #require(sewn.shapeType == .shell)
+        try #require(Face(refit)?.surfaceType == .bsplineSurface)
+        let compound = try VerbHarness.writeBREP(wrapped, named: "compound", in: dir)
+        let shell = try VerbHarness.writeBREP(sewn, named: "shell", in: dir)
+        let spline = try VerbHarness.writeBREP(refit, named: "spline", in: dir)
+
         let args: [String]
         switch pair {
         case .faceAndCylinderSide: args = [face, side]
@@ -287,6 +303,9 @@ struct IntrospectionVerbTests {
         case .faceAndCube: args = [face, farCube]
         case .faceAndEdge: args = [face, edge]
         case .faceAndPoint: args = [face, face, "--to-ref", "point:0,0,30"]
+        case .faceAndOneFaceCompound: args = [face, compound]
+        case .faceAndOneFaceShell: args = [face, shell]
+        case .faceAndBSplineFlatFace: args = [face, spline]
         }
         let json = try VerbHarness.runJSON(MeasureDistanceCommand.self, args)
 

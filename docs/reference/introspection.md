@@ -127,7 +127,7 @@ Minimum distance and optional contact pairs between two BREPs (or a BREP and a p
 
 **Returns**: JSON object with `minDistance` (minimum gap in model units; ≈0 for touching or overlapping), `contacts` (array of contact pairs if requested, else empty) and, for two planar faces only, `isParallel`. Each contact has `fromPoint` and `toPoint` ([x,y,z]) and `distance`.
 
-`isParallel` is `true` or `false` when each end is a single planar face, that is, each BREP's top-level shape is one face on a plane. `true` means the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count. The key is absent (not `null`, not `false`) wherever parallelism is not defined: a solid, shell or compound (including a compound that holds one face), an edge, a vertex or `point:` ref, or a cylindrical or other non-planar face.
+`isParallel` is `true` or `false` when each end is a single planar face, that is, each BREP's top-level shape is one face whose surface is an analytic plane. `true` means the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count. The key is absent (not `null`, not `false`) for anything else, where parallelism is not defined or not computed: a solid, shell or compound (including a compound that holds one face), an edge, a vertex or `point:` ref, a cylindrical or other non-planar face, or a flat face stored as another surface type (a B-spline, Bezier or offset surface, as an imported file may carry).
 
 **Example**
 

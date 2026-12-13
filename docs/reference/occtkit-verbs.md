@@ -249,9 +249,10 @@ Minimum distance and contacts between two BREPs (or a BREP and a point). Wraps
 Refs (v1): `point:x,y,z` or omit for the whole shape.
 **JSON form:** `{ "a": "...", "b": "...", "fromRef": "...", "toRef": "...", "computeContacts": true }`
 **Output:** `{ minDistance, isParallel?, contacts[{fromPoint,toPoint,distance}] }`.
-`isParallel` is present only when both BREPs are single planar faces: `true` if their normals are
-parallel or antiparallel within 1e-4 rad (coplanar faces count), else `false`. The key is absent
-when parallelism is not defined (a body, edge, vertex, point ref or non-planar face).
+`isParallel` is present only when each BREP is a single face on an analytic plane: `true` if the
+normals are parallel or antiparallel within 1e-4 rad (coplanar faces count), else `false`. The key
+is absent otherwise (a body, edge, vertex, point ref, non-planar face, or a flat face stored as a
+B-spline or other surface type).
 
 ```bash
 measure-distance a.brep b.brep --compute-contacts

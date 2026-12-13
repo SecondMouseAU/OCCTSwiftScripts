@@ -2,7 +2,7 @@
 
 ## 2026-12-13 (fix/151-measure-distance-isparallel)
 
-* **Update**: `measure-distance` wrote a literal `isParallel: false` for every pair (OCCTSwiftScripts#151). The key is now present only when both ends are single planar faces (`Face.isParallel(to:toleranceRadians:)` at 1e-4 rad, parallel or antiparallel) and absent for anything else, matching the Swift server in SecondMouseAU/OCCTMCP#309. A client that required the key must treat it as optional.
+* **Update**: `measure-distance` wrote a literal `isParallel: false` for every pair (OCCTSwiftScripts#151). The key is now present only when each end is a single face on an analytic plane (`Face.isParallel(to:toleranceRadians:)` at 1e-4 rad, parallel or antiparallel) and absent for anything else, matching the Swift server in SecondMouseAU/OCCTMCP#309. A client that required the key must treat it as optional.
 
 ## 2026-12-07 (chore/repin-occtswift-4.0.1)
 

@@ -41,8 +41,9 @@ enum MeasureDistanceCommand: Subcommand {
 
         Refs (v1): "point:x,y,z" or omit for whole shape.
 
-        isParallel is reported only when both ends are single planar faces (normals parallel
-        or antiparallel within 1e-4 rad, so coplanar faces count). The key is absent otherwise.
+        isParallel is reported only when each end is a single face on an analytic plane (true if
+        the normals are parallel or antiparallel within 1e-4 rad, so coplanar faces count). The
+        key is absent otherwise, including for a flat face stored as a B-spline.
         """
 
     private struct Request {
@@ -63,7 +64,7 @@ enum MeasureDistanceCommand: Subcommand {
 
     struct Response: Encodable {
         let minDistance: Double
-        /// Nil, which omits the key, unless both ends are single planar faces.
+        /// Nil, which omits the key, unless each end is a single face on an analytic plane.
         let isParallel: Bool?
         let contacts: [Contact]
 
@@ -103,7 +104,7 @@ enum MeasureDistanceCommand: Subcommand {
         return 0
     }
 
-    /// Whether two single planar faces are parallel, or nil where that is not defined.
+    /// Whether two single faces on analytic planes are parallel, or nil for any other pair.
     private static func planarFacesAreParallel(_ a: Shape, _ b: Shape) -> Bool? {
         guard let faceA = Face(a), let faceB = Face(b),
             faceA.surfaceType == .plane, faceB.surfaceType == .plane
