@@ -40,6 +40,9 @@ enum MeasureDistanceCommand: Subcommand {
           measure-distance                    (JSON request from stdin)
 
         Refs (v1): "point:x,y,z" or omit for whole shape.
+
+        isParallel is reported only when both ends are single planar faces (normals parallel
+        or antiparallel within 1e-4 rad, so coplanar faces count). The key is absent otherwise.
         """
 
     private struct Request {
@@ -60,7 +63,8 @@ enum MeasureDistanceCommand: Subcommand {
 
     struct Response: Encodable {
         let minDistance: Double
-        let isParallel: Bool
+        /// Nil, which omits the key, unless both ends are single planar faces.
+        let isParallel: Bool?
         let contacts: [Contact]
 
         struct Contact: Encodable {
@@ -93,10 +97,18 @@ enum MeasureDistanceCommand: Subcommand {
         try GraphIO.emitJSON(
             Response(
                 minDistance: minDistance,
-                isParallel: false,  // shape-shape: not meaningful (edge-edge has its own API)
+                isParallel: planarFacesAreParallel(aShape, bShape),
                 contacts: contacts
             ))
         return 0
+    }
+
+    /// Whether two single planar faces are parallel, or nil where that is not defined.
+    private static func planarFacesAreParallel(_ a: Shape, _ b: Shape) -> Bool? {
+        guard let faceA = Face(a), let faceB = Face(b),
+            faceA.surfaceType == .plane, faceB.surfaceType == .plane
+        else { return nil }
+        return faceA.isParallel(to: faceB, toleranceRadians: 1e-4)
     }
 
     /// Resolve an optional sub-entity ref. v1: only "point:x,y,z" is supported;

@@ -1,5 +1,9 @@
 # Knowledge Log
 
+## 2026-12-13 (fix/151-measure-distance-isparallel)
+
+* **Update**: `measure-distance` wrote a literal `isParallel: false` for every pair (OCCTSwiftScripts#151). The key is now present only when both ends are single planar faces (`Face.isParallel(to:toleranceRadians:)` at 1e-4 rad, parallel or antiparallel) and absent for anything else, matching the Swift server in SecondMouseAU/OCCTMCP#309. A client that required the key must treat it as optional.
+
 ## 2026-12-07 (chore/repin-occtswift-4.0.1)
 
 * **Update**: OCCTSwift moves from `4.0.0` to `4.0.1` ([OCCTSwift#3577](https://github.com/SecondMouseAU/OCCTSwift/issues/3577)). The kernel downloads of earlier OCCTSwift releases carried the build machine's path and were deleted, so a lockfile on one of them no longer resolves. No source change here: 4.0.1 has the same sources as 4.0.0 and a rebuilt kernel.
@@ -137,7 +141,7 @@
 
 * **Update**: Released OCCTSwiftScripts v1.6.2 (#118/#119) once the cohort (`OCCTSwiftTools`
   v1.6.4, `OCCTSwiftMesh` v1.7.5, `OCCTSwiftIO` v1.7.8, `OCCTSwiftAIS` v1.3.2) shipped
-  OCCTSwift-3.0.0-compatible releases — but `main`'s `tests`/`verbs` CI stayed red with the exact
+  OCCTSwift-3.0.0-compatible releases, but `main`'s `tests`/`verbs` CI stayed red with the exact
   break the release had already fixed. Root cause: `Package.resolved` was stale from before the
   2.0.0 bump (`occtswift` at `1.17.0`, `occtswiftais` at `1.3.1`), and SwiftPM's resolver kept the
   broken `1.3.1` pin because it still satisfied every *manifest-declared* range, even though its
@@ -147,7 +151,7 @@
   `swift package resolve` + `swift build --product occtkit`, then merged. `main`'s `tests`/
   `verbs`/`recipes` all green on the resulting HEAD.
 * **Update**: Recorded the lesson in the 3.0.0 decision entry: "leave `Package.resolved`
-  untouched while blocked" is correct only until the cohort actually catches up — refreshing it
+  untouched while blocked" is correct only until the cohort actually catches up: refreshing it
   deliberately afterward (via a real, sibling-free resolution) is then a required follow-up step,
   not optional cleanup, since CI never gets a fresh-lockfile start on its own.
 
@@ -169,7 +173,7 @@
 * **Creation**: Recorded the occtswift-3.0.0-floor-bump-blocked-on-cohort-releases decision: this
   repo's own bump is complete and verified, but OCCTSwiftTools/Mesh still cap `occtswift` below
   3.0.0 and OCCTSwiftAIS has 3 of its own unfixed `.bounds` sites, so even a local sibling build
-  fails past that point (verified by a temporary, reverted local-only patch to AIS) — a stricter
+  fails past that point (verified by a temporary, reverted local-only patch to AIS), a stricter
   blocker than the 2.0.0 bump, which only blocked remote/CI resolution.
 
 ## 2026-08-10 (chore/bump-occtswift-2.0.0)
